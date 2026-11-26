@@ -1,15 +1,15 @@
-# Conjunto de Mandelbrot com OpenMP e MPI
+# Conjunto de Mandelbrot com OpenMP, MPI e CUDA
 
-Implementação em C para calcular e visualizar o conjunto de Mandelbrot. O projeto possui versões sequencial, paralela em memória compartilhada com OpenMP e paralela distribuída com MPI, além de um modo de aproximação para o Vale dos Cavalos-Marinhos.
+Implementação em C/CUDA para calcular e visualizar o conjunto de Mandelbrot. O projeto possui versões sequencial, paralela em memória compartilhada com OpenMP, paralela distribuída com MPI e paralela massiva em GPU com CUDA, além de um modo de aproximação para o Vale dos Cavalos-Marinhos.
 
 ## Estrutura do projeto
 
 ```
 .
-├── src/        # implementações C: sequencial, OpenMP, MPI e núcleo comum
+├── src/        # implementações C/CUDA: sequencial, OpenMP, MPI, CUDA e núcleo comum
 ├── include/    # cabeçalhos públicos
 ├── scripts/    # verificação de corretude e coleta de benchmarks
-├── docs/       # apresentação, relatório e notebooks de análise
+├── docs/       # relatórios e notebooks de análise
 ├── results/    # CSVs, tabelas e gráficos gerados pelos notebooks
 ├── output/     # imagens e matrizes geradas nas execuções (não versionado)
 ├── build/      # objetos intermediários (não versionado)
@@ -22,6 +22,7 @@ Os notebooks ficam em `docs/notebooks/`; execute-os a partir da raiz do reposit�
 
 - GCC com suporte a OpenMP;
 - MPI (MPICH ou OpenMPI);
+- GPU NVIDIA compatível e CUDA Toolkit (`nvcc`, ex. CUDA 12.8 com `--cudart static`);
 - `make`;
 
 ## Compilação
@@ -44,7 +45,15 @@ Compile a versão paralela MPI:
 make -f Makefile.mpi
 ```
 
-Os executáveis gerados ficam em `bin/`: `mandelbrot_seq`, `mandelbrot_openmp` e `mandelbrot_mpi`.
+Compile a versão paralela CUDA (ajuste `CUDA_ARCH` conforme a GPU, padrão `sm_86`):
+
+```bash
+make -f Makefile.cuda
+# ou informando arquitetura/compilador explicitamente:
+make -f Makefile.cuda CUDA_ARCH=sm_86 NVCC=/caminho/para/nvcc
+```
+
+Os executáveis gerados ficam em `bin/`: `mandelbrot_seq`, `mandelbrot_openmp`, `mandelbrot_mpi` e `mandelbrot_cuda`.
 
 ## Execução
 
@@ -127,6 +136,46 @@ Opções aceitas na versão MPI:
 - `-c`, `--cyclic`: distribuição cíclica (round-robin) para balanceamento de carga;
 - `--help`: exibe o resumo de opções.
 
+### Versão CUDA
+
+A versão CUDA segue as diretrizes das Aulas 12 e 13 (roteiro de 5 passos, memória constante `__constant__` para parâmetros do plano complexo e cronometragem separada via `cudaEvent_t` com descarte de *warm-up*):
+
+- **Aritmética IEEE-754 em dupla precisão (`double`)**: preserva integralmente a checagem analítica do cardioide/bulbo e a recorrência de `src/mandelbrot.c`.
+- **Estratégias de distribuição em GPU**:
+  - `2d` (padrão): grade bidimensional estática mapeando 1 pixel por thread, escalonada pelos SMs via hardware (*GigaThread Engine*);
+  - `dynamic`: blocos persistentes que consomem *tiles* 2D de uma fila global via `atomicAdd` e memória compartilhada (`__shared__`).
+- **Gerenciamento de memória host**: suporte a memória paginável (`malloc`, padrão) e memória fixa *page-locked* (`cudaMallocHost`, `--pinned`) para otimizar transferências PCIe D→H.
+- **Diagnóstico de warps e blocos**: `--warp-stats` reporta eficiência intra-*warp* SIMT, perda por divergência e FLB inter-blocos fora da janela cronometrada.
+
+Execução direta:
+
+```bash
+./bin/mandelbrot_cuda
+./bin/mandelbrot_cuda --seahorse --block-x 8 --block-y 8 --pinned
+./bin/mandelbrot_cuda --strategy dynamic --block-x 8 --block-y 8 --pinned
+```
+
+Com Make:
+
+```bash
+make -f Makefile.cuda run
+make -f Makefile.cuda run-seahorse ARGS="--block-x 8 --block-y 8 --pinned"
+```
+
+Opções aceitas na versão CUDA:
+
+- `-s`, `--seahorse`: aproxima a região do Vale dos Cavalos-Marinhos (5000 iterações);
+- `-w N`, `--width N`: largura da imagem (padrão: `4096`);
+- `-h N`, `--height N`: altura da imagem (padrão: `4096`);
+- `--block-x N`, `--block-y N`: dimensões do bloco CUDA (padrão: `16×16`);
+- `--strategy 2d|dynamic`: grade 2D estática (`2d`) ou fila dinâmica de *tiles* (`dynamic`);
+- `--pinned` / `--pageable`: usa `cudaMallocHost` (*page-locked*) ou `malloc` (padrão);
+- `--symmetry` / `--no-symmetry`: habilita simetria axial opcional ou calcula todas as linhas (padrão);
+- `--warmup N`: execuções completas de aquecimento descartadas antes da medição (padrão: `1`);
+- `--warp-stats`: calcula estatísticas de divergência intra-*warp* e FLB inter-blocos pós-execução;
+- `--no-io`: omite gravação de `.bin` e `.ppm` durante benchmarks;
+- `--help`: exibe o resumo de opções.
+
 ## Corretude e benchmarks
 
 ### Verificação de corretude
@@ -154,6 +203,16 @@ NP=4 ./scripts/collect_mpi_correctness.sh
 ```
 
 O arquivo `results/corretude_mpi.csv` registra igualdade exata, número e percentual de pixels divergentes, diferença máxima de iteração e hashes SHA-256.
+
+Valide a corretude da versão CUDA (compara contra referência serial IEEE-754 sem `-ffast-math` em Nível 1, checa consistência interna entre `2d` e `dynamic`, e exibe diagnóstico informativo frente ao binário `-ffast-math` em Nível 2):
+
+```bash
+make -f Makefile.cuda check ARGS="--width 4096 --height 4096"
+make -f Makefile.cuda check ARGS="--seahorse --width 4096 --height 4096"
+./scripts/collect_cuda_correctness.sh
+```
+
+O arquivo `results/corretude_cuda.csv` registra todas as variantes verificadas e os respectivos hashes SHA-256.
 
 ### Benchmarks OpenMP
 
@@ -211,6 +270,23 @@ SCHEDULES=dynamic CHUNKS=1 ./scripts/benchmark_openmp_no_symmetry.sh
 
 Os dados são salvos em `results/benchmark_openmp_sem_simetria_padrao.csv`.
 
+### Benchmarks CUDA
+
+Para coletar tempos de GPU (`T_h2d`, `T_kernel`, `T_d2h`, `T_gpu`), Speedup, vazão PCIe, estatísticas de divergência de *warps* e custos separados de E/S variando geometrias de bloco, estratégias (`2d` e `dynamic`) e memória (`pageable` e `pinned`):
+
+```bash
+RUNS=5 ./scripts/benchmark_cuda.sh
+MODE_ARGS="--seahorse" RUNS=5 ./scripts/benchmark_cuda.sh
+```
+
+Para avaliar a escalabilidade por resolução (`512×512` até `16384×16384`) e o ponto de equilíbrio entre transferência PCIe e computação na GPU:
+
+```bash
+BLOCK_X=8 BLOCK_Y=8 ./scripts/benchmark_cuda_scaling.sh
+```
+
+Os resultados são salvos em `results/benchmark_cuda_padrao.csv`, `results/benchmark_cuda_seahorse.csv`, `results/benchmark_cuda_simetria.csv`, `results/warp_stats_cuda.csv`, `results/benchmark_cuda_io.csv` e `results/benchmark_cuda_resolucoes.csv`. A consolidação estatística e a geração dos gráficos e tabelas ficam em `docs/notebooks/analise_cuda.ipynb`.
+
 ## Arquivos gerados
 
 Cada execução salva dois arquivos:
@@ -224,10 +300,11 @@ Cada execução salva dois arquivos:
 make -f Makefile.seq clean
 make -f Makefile.openmp clean
 make -f Makefile.mpi clean
+make -f Makefile.cuda clean
 ```
 
-## Transparência sobre uso de IA
+## Nota de Transparência sobre o Uso de IA
 
-Declaro que este projeto contou com o auxílio das ferramentas de IA `Codex e Antigravity CLI` exclusivamente para `otimizações no código, para criações de scripts de benchmark e de corretude, padrão de cores para as imagens ppm, criação do readme`. Revisei, testei e validei criticamente todo conteúdo gerado, assumindo responsabilidade exclusiva pela correção lógica do código, pelos resultados de desempenho e pela integridade acadêmica.
+**Nota de Transparência sobre o Uso de IA:** Declaro que este projeto contou com o auxílio das ferramentas de IA Antigravity CLI, Codex e Gemini exclusivamente para as tarefas de apoio na estruturação e revisão de código, criação de scripts de automação de testes de corretude e benchmark, paleta de cores para as imagens PPM, geração de scripts Python/Jupyter para consolidação estatística e gráficos, e revisão gramatical/formatação dos relatórios e do README. Como autor(a), atesto que revisei, testei e validei criticamente todo o conteúdo gerado, assumindo total e exclusiva responsabilidade pela correção lógica do código, precisão dos relatórios de desempenho e integridade acadêmica do material entregue.
 
-`Enzo Fernandes Sarmento, Jéssia Meira Costa` — `18/09/2026`
+Enzo Fernandes Sarmento, Jéssica Meira Costa – 24/11/2026
