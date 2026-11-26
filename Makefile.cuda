@@ -1,0 +1,52 @@
+CC = gcc
+NVCC ?= $(shell command -v nvcc 2>/dev/null || echo /home/enzosarmento/miniconda3/envs/cuda-mandelbrot/bin/nvcc)
+HOST_CXX ?= g++
+CUDA_ARCH ?= sm_86
+CUDA_FMAD ?= true
+
+CFLAGS = -Wall -Wextra -O3 -march=native
+NVCCFLAGS = -ccbin $(HOST_CXX) -O3 -arch=$(CUDA_ARCH) --fmad=$(CUDA_FMAD) --cudart static -Xcompiler "-Wall -Wextra -O3"
+LDLIBS = -lm
+
+TARGET = bin/mandelbrot_cuda
+
+BUILD_DIR = build/cuda
+OBJS = $(BUILD_DIR)/main_cuda.o $(BUILD_DIR)/mandelbrot.o
+OUTPUT_DIR = output
+
+.PHONY: all run run-seahorse check clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@mkdir -p $(@D)
+	$(NVCC) -ccbin $(HOST_CXX) -arch=$(CUDA_ARCH) --cudart static -o $(TARGET) $(OBJS) $(LDLIBS)
+
+$(BUILD_DIR)/main_cuda.o: src/main_cuda.cu include/mandelbrot.h
+	@mkdir -p $(@D)
+	$(NVCC) $(NVCCFLAGS) -Iinclude -c $< -o $@
+
+$(BUILD_DIR)/mandelbrot.o: src/mandelbrot.c include/mandelbrot.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Iinclude -c $< -o $@
+
+ARGS ?=
+
+run: $(TARGET)
+	@mkdir -p $(OUTPUT_DIR)
+	./$(TARGET) $(ARGS)
+	@mv -f mandelbrot_cuda.bin mandelbrot_cuda.ppm $(OUTPUT_DIR)/
+	@echo "Arquivos de saída salvos em $(OUTPUT_DIR)/"
+
+run-seahorse: $(TARGET)
+	@mkdir -p $(OUTPUT_DIR)
+	./$(TARGET) --seahorse $(ARGS)
+	@mv -f mandelbrot_cuda.bin mandelbrot_cuda.ppm $(OUTPUT_DIR)/
+	@echo "Arquivos de saída salvos em $(OUTPUT_DIR)/"
+
+check: $(TARGET)
+	@./scripts/verify_cuda.sh $(ARGS)
+
+clean:
+	rm -rf $(BUILD_DIR) $(TARGET)
+	rm -f $(OUTPUT_DIR)/mandelbrot_cuda.bin $(OUTPUT_DIR)/mandelbrot_cuda.ppm mandelbrot_cuda.bin mandelbrot_cuda.ppm

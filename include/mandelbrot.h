@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef __CUDACC__
 #include <omp.h>
+#endif
 
 #define WIDTH 4096
 #define HEIGHT 4096
@@ -25,6 +27,10 @@
 #define SEAHORSE_IM_MAX (0.131825904 + 0.0015)
 #define SEAHORSE_MAX_ITER 5000
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int32_t *createMatrix(int width, int height);
 void configure_view(int width, int height, int is_seahorse,
                     double *re_min, double *re_max, double *im_min, double *im_max,
@@ -34,5 +40,9 @@ int compute_pixel_at(int px, int py, double re_min, double im_min,
                      double re_step, double im_step, int max_iter);
 void save_bin(const char *filename, int32_t *iterations, int width, int height);
 void save_ppm(const char *filename, int32_t *iterations, int width, int height, int max_iter);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
